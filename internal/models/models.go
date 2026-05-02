@@ -95,7 +95,7 @@ func (e *GlobalEntity) Serialize() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	
+
 	lines := []string{string(metaBytes)}
 	for _, f := range e.Facts {
 		fBytes, err := json.Marshal(f)
@@ -104,6 +104,6 @@ func (e *GlobalEntity) Serialize() ([]byte, error) {
 		}
 		lines = append(lines, string(fBytes))
 	}
-	
+
 	return []byte(strings.Join(lines, "\n") + "\n"), nil
 }

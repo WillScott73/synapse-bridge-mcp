@@ -10,6 +10,8 @@ Synapse Bridge is a Git-backed MCP memory store for team-shared knowledge. It st
   - subsequent lines are observations
 - Appends new observations by default.
 - Writes corrections as explicit superseding records instead of silently deleting history.
+- Supports batch graph operations inspired by the Anthropic memory reference server.
+- Supports Markdown project notes for human-readable team context.
 - Derives semantic links from keyword overlap so the graph stays live.
 - Streams filesystem changes to the UI through SSE.
 
@@ -20,6 +22,13 @@ Global memory entries are append-first and history-preserving.
 - `store_global_fact` appends a new observation line.
 - `supersede_global_fact` appends a correction record that references the earlier memory and explains what replaces it.
 - `map_relationship` amends line 0 metadata when a direct entity relationship needs to be recorded.
+- `amend_metadata` repairs line 0 metadata without touching fact history.
+- `create_entities` batch-creates or extends graph entities.
+- `create_relations` batch-adds relations to entity metadata.
+- `add_observations` batch-appends observations to entities.
+- `read_graph` returns the current graph snapshot.
+- `search_nodes` searches entities, notes, and observations by query.
+- `open_nodes` opens named nodes plus their graph context.
 - `synapse_migrate_graph` normalizes older files to the current schema.
 
 The important rule is simple:
@@ -28,12 +37,25 @@ The important rule is simple:
 - corrections are appended
 - metadata may be repaired
 
+Borrowed inspiration, adapted to Synapse Bridge:
+
+- Anthropic memory: keep the graph model, but preserve Git history and use explicit supersedes instead of delete-first memory.
+- Obsidian memory: keep project notes in Markdown frontmatter/body so humans can read and graph them directly.
+- Mem0: keep extraction and conflict resolution, but write the result as structured, auditable memory with identity mapping.
+
 This gives you an auditable team memory store that behaves well with Git.
 
 ## MCP Tools
 
 - `store_global_fact`: add a fact, decision, task, config, or incident to `/global`
 - `supersede_global_fact`: append a correction that supersedes a previous memory
+- `amend_metadata`: update line 0 only
+- `create_entities`: create or extend multiple graph entities in one call
+- `create_relations`: create graph relations between entities
+- `add_observations`: add multiple observations in one call
+- `read_graph`: dump the full graph snapshot
+- `search_nodes`: search graph nodes, observations, and notes
+- `open_nodes`: open specific nodes and their relationships
 - `map_relationship`: add a relationship between two entities in metadata
 - `recall_knowledge`: search across `/global` and `/projects`
 - `remember_project_update`: append a dated note to a project Markdown file

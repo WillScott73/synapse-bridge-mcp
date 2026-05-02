@@ -33,6 +33,40 @@ func NewProcessor(store Store) *Processor {
 	return &Processor{store: store}
 }
 
+func normalizeMergeKey(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func mergeUniqueStrings(existing []string, newItems []string) []string {
+	seen := make(map[string]string)
+	for _, item := range existing {
+		if trimmed := strings.TrimSpace(item); trimmed != "" {
+			key := normalizeMergeKey(trimmed)
+			if _, ok := seen[key]; !ok {
+				seen[key] = trimmed
+			}
+		}
+	}
+	for _, item := range newItems {
+		if trimmed := strings.TrimSpace(item); trimmed != "" {
+			key := normalizeMergeKey(trimmed)
+			if _, ok := seen[key]; !ok {
+				seen[key] = trimmed
+			}
+		}
+	}
+	keys := make([]string, 0, len(seen))
+	for key := range seen {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	result := make([]string, 0, len(keys))
+	for _, key := range keys {
+		result = append(result, seen[key])
+	}
+	return result
+}
+
 func (p *Processor) ExtractKeywords(text string) []string {
 	reg, _ := regexp.Compile("[^a-zA-Z0-9\\s]+")
 	normalized := strings.NewReplacer("-", " ", "_", " ").Replace(text)
@@ -56,19 +90,11 @@ func (p *Processor) ExtractKeywords(text string) []string {
 }
 
 func (p *Processor) MergeKeywords(existing []string, newKeywords []string) []string {
-	kMap := make(map[string]bool)
-	for _, k := range existing {
-		kMap[strings.ToLower(k)] = true
-	}
-	for _, k := range newKeywords {
-		kMap[strings.ToLower(k)] = true
-	}
-	var result []string
-	for k := range kMap {
-		result = append(result, k)
-	}
-	sort.Strings(result)
-	return result
+	return mergeUniqueStrings(existing, newKeywords)
+}
+
+func (p *Processor) MergeEntities(existing []string, newEntities []string) []string {
+	return mergeUniqueStrings(existing, newEntities)
 }
 
 func sameStringSet(a, b []string) bool {
@@ -85,6 +111,23 @@ func sameStringSet(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func overlapScore(a, b []string) int {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	lookup := make(map[string]struct{}, len(a))
+	for _, item := range a {
+		lookup[normalizeMergeKey(item)] = struct{}{}
+	}
+	score := 0
+	for _, item := range b {
+		if _, ok := lookup[normalizeMergeKey(item)]; ok {
+			score++
+		}
+	}
+	return score
 }
 
 func (p *Processor) persistFact(ctx context.Context, relPath string, entity *models.GlobalEntity, fact models.Fact, metadataChanged bool, message string) error {
@@ -122,9 +165,10 @@ func (p *Processor) factReference(entityName string, idx int, fact models.Fact) 
 	return fmt.Sprintf("legacy-%s-%d-%s", entityName, idx, slug)
 }
 
-func (p *Processor) findFact(entity *models.GlobalEntity, targetFactID, targetObservation string) (models.Fact, int, bool) {
+func (p *Processor) findFact(entity *models.GlobalEntity, targetFactID, targetObservation, query string) (models.Fact, int, bool) {
 	trimmedID := strings.TrimSpace(targetFactID)
 	trimmedObservation := strings.TrimSpace(targetObservation)
+	trimmedQuery := strings.TrimSpace(query)
 
 	for i := len(entity.Facts) - 1; i >= 0; i-- {
 		fact := entity.Facts[i]
@@ -136,17 +180,40 @@ func (p *Processor) findFact(entity *models.GlobalEntity, targetFactID, targetOb
 		}
 	}
 
-	if trimmedObservation == "" {
+	if trimmedObservation == "" && trimmedQuery == "" {
 		return models.Fact{}, -1, false
 	}
 
+	queryText := trimmedObservation
+	if queryText == "" {
+		queryText = trimmedQuery
+	} else if trimmedQuery != "" {
+		queryText = queryText + " " + trimmedQuery
+	}
+	queryKeywords := p.ExtractKeywords(queryText)
+	bestScore := 0
+	bestIndex := -1
 	for i := len(entity.Facts) - 1; i >= 0; i-- {
 		fact := entity.Facts[i]
-		if strings.Contains(strings.ToLower(fact.Observation), strings.ToLower(trimmedObservation)) {
-			return fact, i, true
+		score := overlapScore(queryKeywords, p.ExtractKeywords(fact.Observation))
+		if strings.Contains(strings.ToLower(fact.Observation), strings.ToLower(queryText)) {
+			score += 8
+		}
+		if strings.Contains(strings.ToLower(queryText), strings.ToLower(fact.Observation)) {
+			score += 6
+		}
+		if strings.Contains(strings.ToLower(fact.Observation), "supersede") || strings.Contains(strings.ToLower(fact.Observation), "correction") {
+			score--
+		}
+		if score > bestScore {
+			bestScore = score
+			bestIndex = i
 		}
 	}
 
+	if bestIndex >= 0 && bestScore > 0 {
+		return entity.Facts[bestIndex], bestIndex, true
+	}
 	return models.Fact{}, -1, false
 }
 
@@ -173,7 +240,7 @@ func (p *Processor) ProcessAndSave(ctx context.Context, name, observation, entit
 
 	// 2. Automated linking
 	suggested, _ := p.SuggestLinks(ctx, observation, name)
-	nextRelated := p.MergeKeywords(entity.Metadata.RelatedEntities, suggested)
+	nextRelated := p.MergeEntities(entity.Metadata.RelatedEntities, suggested)
 
 	// 3. Add fact
 	fact := models.NewFact(obsType, observation, source, author, profile)
@@ -207,7 +274,7 @@ func (p *Processor) SupersedeFact(ctx context.Context, name, targetFactID, targe
 	entity.Metadata.Name = name
 	entity.Metadata.LastUpdated = time.Now().Format(time.RFC3339)
 
-	target, targetIndex, ok := p.findFact(entity, targetFactID, targetObservation)
+	target, targetIndex, ok := p.findFact(entity, targetFactID, targetObservation, correction+" "+replacement)
 	if !ok {
 		return fmt.Errorf("could not find a memory to supersede")
 	}
@@ -231,7 +298,7 @@ func (p *Processor) SupersedeFact(ctx context.Context, name, targetFactID, targe
 	}
 	nextKeywords := p.MergeKeywords(entity.Metadata.Keywords, newKeywords)
 	suggested, _ := p.SuggestLinks(ctx, target.Observation+" "+observed, name)
-	nextRelated := p.MergeKeywords(entity.Metadata.RelatedEntities, suggested)
+	nextRelated := p.MergeEntities(entity.Metadata.RelatedEntities, suggested)
 
 	metadataChanged := !existing || !sameStringSet(entity.Metadata.Keywords, nextKeywords) || !sameStringSet(entity.Metadata.RelatedEntities, nextRelated)
 	entity.Metadata.Keywords = nextKeywords
