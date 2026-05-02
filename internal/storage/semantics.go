@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillScott73/synapse-bridge-mcp/internal/embeddings"
 	"github.com/WillScott73/synapse-bridge-mcp/internal/models"
 )
 
@@ -25,16 +26,119 @@ var stopWords = map[string]bool{
 	"will": true, "can": true, "could": true, "should": true, "would": true, "using": true,
 }
 
+var (
+	wordSplitRE = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+	nonWordRE   = regexp.MustCompile(`[^a-z0-9\s]+`)
+)
+
 type Processor struct {
-	store Store
+	store    Store
+	embedder embeddings.Embedder
 }
 
 func NewProcessor(store Store) *Processor {
-	return &Processor{store: store}
+	return &Processor{
+		store:    store,
+		embedder: embeddings.NewFromEnv(),
+	}
+}
+
+func NewProcessorWithEmbedder(store Store, embedder embeddings.Embedder) *Processor {
+	return &Processor{store: store, embedder: embedder}
 }
 
 func normalizeMergeKey(s string) string {
 	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func normalizeSemanticText(s string) string {
+	s = wordSplitRE.ReplaceAllString(s, `${1} ${2}`)
+	s = strings.NewReplacer("-", " ", "_", " ", "/", " ", ".", " ").Replace(s)
+	s = nonWordRE.ReplaceAllString(strings.ToLower(s), " ")
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func semanticTokens(text string) []string {
+	normalized := normalizeSemanticText(text)
+	if normalized == "" {
+		return nil
+	}
+	words := strings.Fields(normalized)
+	tokens := make([]string, 0, len(words))
+	for _, w := range words {
+		if len(w) < 3 || stopWords[w] {
+			continue
+		}
+		tokens = append(tokens, w)
+	}
+	return tokens
+}
+
+func semanticTokenSet(text string) map[string]struct{} {
+	result := make(map[string]struct{})
+	for _, token := range semanticTokens(text) {
+		result[token] = struct{}{}
+	}
+	return result
+}
+
+func semanticPhraseSet(text string) map[string]struct{} {
+	tokens := semanticTokens(text)
+	result := make(map[string]struct{})
+	for i := 0; i < len(tokens)-1; i++ {
+		result[tokens[i]+" "+tokens[i+1]] = struct{}{}
+	}
+	for i := 0; i < len(tokens)-2; i++ {
+		result[tokens[i]+" "+tokens[i+1]+" "+tokens[i+2]] = struct{}{}
+	}
+	return result
+}
+
+func nameTokenSet(name string) map[string]struct{} {
+	return semanticTokenSet(name)
+}
+
+func mergeSets(a, b map[string]struct{}) map[string]struct{} {
+	result := make(map[string]struct{}, len(a)+len(b))
+	for k := range a {
+		result[k] = struct{}{}
+	}
+	for k := range b {
+		result[k] = struct{}{}
+	}
+	return result
+}
+
+func overlapCount(a, b map[string]struct{}) int {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	if len(a) > len(b) {
+		a, b = b, a
+	}
+	score := 0
+	for k := range a {
+		if _, ok := b[k]; ok {
+			score++
+		}
+	}
+	return score
+}
+
+func containsAnyToken(text string, tokens map[string]struct{}) bool {
+	if len(tokens) == 0 {
+		return false
+	}
+	normalized := normalizeSemanticText(text)
+	if normalized == "" {
+		return false
+	}
+	for token := range tokens {
+		if strings.Contains(normalized, token) {
+			return true
+		}
+	}
+	return false
 }
 
 func mergeUniqueStrings(existing []string, newItems []string) []string {
@@ -68,21 +172,18 @@ func mergeUniqueStrings(existing []string, newItems []string) []string {
 }
 
 func (p *Processor) ExtractKeywords(text string) []string {
-	reg, _ := regexp.Compile("[^a-zA-Z0-9\\s]+")
-	normalized := strings.NewReplacer("-", " ", "_", " ").Replace(text)
-	cleanText := reg.ReplaceAllString(strings.ToLower(normalized), " ")
-	words := strings.Fields(cleanText)
+	tokens := semanticTokens(text)
+	if len(tokens) == 0 {
+		return nil
+	}
 	counts := make(map[string]int)
-	for _, w := range words {
-		if len(w) < 3 || stopWords[w] {
-			continue
-		}
-		counts[w]++
+	for _, token := range tokens {
+		counts[token]++
 	}
 	var keywords []string
-	for w, count := range counts {
-		if count >= 1 && len(w) > 3 && !stopWords[w] {
-			keywords = append(keywords, w)
+	for token, count := range counts {
+		if count >= 1 && len(token) > 3 {
+			keywords = append(keywords, token)
 		}
 	}
 	sort.Strings(keywords)
@@ -95,6 +196,137 @@ func (p *Processor) MergeKeywords(existing []string, newKeywords []string) []str
 
 func (p *Processor) MergeEntities(existing []string, newEntities []string) []string {
 	return mergeUniqueStrings(existing, newEntities)
+}
+
+func EntitySemanticText(entity *models.GlobalEntity) string {
+	if entity == nil {
+		return ""
+	}
+	parts := make([]string, 0, 4+len(entity.Facts))
+	parts = append(parts, entity.Name, entity.Metadata.EntityType, strings.Join(entity.Metadata.Keywords, " "), strings.Join(entity.Metadata.RelatedEntities, " "))
+	for _, fact := range entity.Facts {
+		parts = append(parts, FactSemanticText(fact))
+	}
+	return strings.Join(parts, " ")
+}
+
+func (p *Processor) SemanticSimilarityScores(ctx context.Context, query string, candidates []string) ([]float64, error) {
+	if p == nil || p.embedder == nil {
+		return nil, embeddings.ErrUnavailable
+	}
+	if strings.TrimSpace(query) == "" || len(candidates) == 0 {
+		return nil, nil
+	}
+	inputs := make([]string, 0, len(candidates)+1)
+	inputs = append(inputs, query)
+	inputs = append(inputs, candidates...)
+	vectors, err := p.embedder.EmbedMany(ctx, inputs)
+	if err != nil {
+		return nil, err
+	}
+	if len(vectors) == 0 {
+		return nil, nil
+	}
+
+	queryVec := vectors[0]
+	scores := make([]float64, 0, len(candidates))
+	for _, vec := range vectors[1:] {
+		scores = append(scores, embeddings.CosineSimilarity(queryVec, vec))
+	}
+	return scores, nil
+}
+
+func (p *Processor) WarmEmbeddingTexts(ctx context.Context, texts []string) (int, error) {
+	if p == nil || p.embedder == nil {
+		return 0, embeddings.ErrUnavailable
+	}
+	unique := make([]string, 0, len(texts))
+	seen := make(map[string]struct{}, len(texts))
+	for _, text := range texts {
+		trimmed := strings.TrimSpace(text)
+		if trimmed == "" {
+			continue
+		}
+		key := normalizeSemanticText(trimmed)
+		if key == "" {
+			continue
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		unique = append(unique, trimmed)
+	}
+	if len(unique) == 0 {
+		return 0, nil
+	}
+	if _, err := p.embedder.EmbedMany(ctx, unique); err != nil {
+		return 0, err
+	}
+	return len(unique), nil
+}
+
+func entitySemanticSet(entity *models.GlobalEntity) map[string]struct{} {
+	if entity == nil {
+		return nil
+	}
+	result := make(map[string]struct{})
+	for token := range nameTokenSet(entity.Name) {
+		result[token] = struct{}{}
+	}
+	for token := range semanticTokenSet(entity.Metadata.EntityType) {
+		result[token] = struct{}{}
+	}
+	for _, keyword := range entity.Metadata.Keywords {
+		for token := range semanticTokenSet(keyword) {
+			result[token] = struct{}{}
+		}
+	}
+	for _, related := range entity.Metadata.RelatedEntities {
+		for token := range nameTokenSet(related) {
+			result[token] = struct{}{}
+		}
+	}
+	for _, fact := range entity.Facts {
+		for token := range semanticTokenSet(fact.Observation) {
+			result[token] = struct{}{}
+		}
+		for token := range semanticTokenSet(string(fact.Type)) {
+			result[token] = struct{}{}
+		}
+	}
+	return result
+}
+
+func FactSemanticText(fact models.Fact) string {
+	parts := []string{
+		fact.Observation,
+		string(fact.Type),
+		fact.Source,
+		fact.Author,
+		fact.Profile,
+	}
+	return strings.Join(parts, " ")
+}
+
+func TextSemanticScore(query string, text string) int {
+	queryTokens := semanticTokenSet(query)
+	if len(queryTokens) == 0 {
+		return 0
+	}
+	textTokens := semanticTokenSet(text)
+	score := overlapCount(queryTokens, textTokens) * 2
+	queryPhrases := semanticPhraseSet(query)
+	if len(queryPhrases) > 0 {
+		score += overlapCount(queryPhrases, semanticPhraseSet(text)) * 3
+	}
+	if strings.Contains(normalizeSemanticText(text), normalizeSemanticText(query)) {
+		score += 4
+	}
+	if containsAnyToken(text, queryTokens) {
+		score++
+	}
+	return score
 }
 
 func sameStringSet(a, b []string) bool {
@@ -190,16 +422,18 @@ func (p *Processor) findFact(entity *models.GlobalEntity, targetFactID, targetOb
 	} else if trimmedQuery != "" {
 		queryText = queryText + " " + trimmedQuery
 	}
-	queryKeywords := p.ExtractKeywords(queryText)
+	queryTokens := semanticTokenSet(queryText)
+	queryPhrases := semanticPhraseSet(queryText)
 	bestScore := 0
 	bestIndex := -1
 	for i := len(entity.Facts) - 1; i >= 0; i-- {
 		fact := entity.Facts[i]
-		score := overlapScore(queryKeywords, p.ExtractKeywords(fact.Observation))
-		if strings.Contains(strings.ToLower(fact.Observation), strings.ToLower(queryText)) {
+		score := overlapCount(queryTokens, semanticTokenSet(FactSemanticText(fact))) * 2
+		score += overlapCount(queryPhrases, semanticPhraseSet(fact.Observation)) * 3
+		if strings.Contains(normalizeSemanticText(fact.Observation), normalizeSemanticText(queryText)) {
 			score += 8
 		}
-		if strings.Contains(strings.ToLower(queryText), strings.ToLower(fact.Observation)) {
+		if strings.Contains(normalizeSemanticText(queryText), normalizeSemanticText(fact.Observation)) {
 			score += 6
 		}
 		if strings.Contains(strings.ToLower(fact.Observation), "supersede") || strings.Contains(strings.ToLower(fact.Observation), "correction") {
@@ -314,12 +548,12 @@ func (p *Processor) SuggestLinks(ctx context.Context, content string, exclude st
 	if err != nil {
 		return nil, err
 	}
-	newKeywords := p.ExtractKeywords(content)
 	type scoredLink struct {
 		name  string
-		score int
+		score float64
 	}
-	var scored []scoredLink
+	scored := make([]scoredLink, 0, len(entities))
+	texts := make([]string, 0, len(entities))
 	for _, e := range entities {
 		name := strings.TrimSuffix(e, ".jsonl")
 		if name == exclude {
@@ -329,22 +563,32 @@ func (p *Processor) SuggestLinks(ctx context.Context, content string, exclude st
 		if err != nil {
 			continue
 		}
-		score := 0
-		for _, nk := range newKeywords {
-			for _, ek := range other.Metadata.Keywords {
-				if strings.EqualFold(nk, ek) {
-					score++
-					break
-				}
-			}
-		}
 		if strings.EqualFold(name, exclude) {
 			continue
 		}
-		if score > 0 {
-			scored = append(scored, scoredLink{name: name, score: score})
+		texts = append(texts, EntitySemanticText(other))
+		base := float64(TextSemanticScore(content, EntitySemanticText(other)))
+		if overlapCount(semanticTokenSet(content), nameTokenSet(name)) > 0 {
+			base += 2
+		}
+		for _, rel := range other.Metadata.RelatedEntities {
+			if strings.EqualFold(rel, exclude) {
+				base += 1
+			}
+		}
+		scored = append(scored, scoredLink{name: name, score: base})
+	}
+
+	if len(scored) == 0 {
+		return nil, nil
+	}
+
+	if scores, err := p.SemanticSimilarityScores(ctx, content, texts); err == nil && len(scores) == len(scored) {
+		for i := range scored {
+			scored[i].score = scored[i].score*0.7 + scores[i]*4
 		}
 	}
+
 	sort.SliceStable(scored, func(i, j int) bool {
 		if scored[i].score == scored[j].score {
 			return scored[i].name < scored[j].name
@@ -352,7 +596,9 @@ func (p *Processor) SuggestLinks(ctx context.Context, content string, exclude st
 		return scored[i].score > scored[j].score
 	})
 	for _, s := range scored {
-		related = append(related, s.name)
+		if s.score > 0 {
+			related = append(related, s.name)
+		}
 	}
 	return related, nil
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -88,10 +89,15 @@ type graphOpenResult struct {
 func (tm *ToolManager) registerAmendMetadata(s *server.MCPServer) {
 	s.AddTool(mcp.NewTool("amend_metadata",
 		mcp.WithDescription("Repairs Line 0 metadata without touching observation history."),
+		mcp.WithTitleAnnotation("Amend metadata"),
+		mcp.WithOpenWorldHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(true),
+		mcp.WithIdempotentHintAnnotation(false),
+		mcp.WithSchemaAdditionalProperties(false),
 		mcp.WithString("entity", mcp.Required(), mcp.Description("The entity name")),
-		mcp.WithString("entity_type", mcp.Description("The entity type to set or update")),
-		mcp.WithArray("keywords", mcp.WithStringItems(), mcp.Description("Keywords to merge into metadata")),
-		mcp.WithArray("related_entities", mcp.WithStringItems(), mcp.Description("Related entities to merge into metadata")),
+		mcp.WithString("entity_type", mcp.Description("The entity type to set or update.")),
+		mcp.WithArray("keywords", mcp.WithStringItems(), mcp.Description("Keywords to merge into metadata.")),
+		mcp.WithArray("related_entities", mcp.WithStringItems(), mcp.Description("Related entities to merge into metadata.")),
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var args amendMetadataArgs
 		if err := request.BindArguments(&args); err != nil {
@@ -136,21 +142,41 @@ func (tm *ToolManager) registerAmendMetadata(s *server.MCPServer) {
 func (tm *ToolManager) registerCreateEntities(s *server.MCPServer) {
 	s.AddTool(mcp.NewTool("create_entities",
 		mcp.WithDescription("Create or extend multiple graph entities in a single batch."),
+		mcp.WithTitleAnnotation("Create entities"),
+		mcp.WithOpenWorldHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(true),
+		mcp.WithIdempotentHintAnnotation(false),
+		mcp.WithSchemaAdditionalProperties(false),
 		mcp.WithArray("entities", mcp.Required(), mcp.Items(map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"name":        map[string]any{"type": "string"},
-				"entity_type": map[string]any{"type": "string"},
+				"name": map[string]any{
+					"type":        "string",
+					"description": "The entity name to create or extend.",
+				},
+				"entity_type": map[string]any{
+					"type":        "string",
+					"description": "Optional entity type, such as Platform or Tool.",
+				},
 				"observations": map[string]any{
-					"type":  "array",
-					"items": map[string]any{"type": "string"},
+					"type":        "array",
+					"description": "Optional observations to append to the entity.",
+					"items": map[string]any{
+						"type":        "string",
+						"description": "One observation line to append.",
+					},
 				},
 				"related_entities": map[string]any{
-					"type":  "array",
-					"items": map[string]any{"type": "string"},
+					"type":        "array",
+					"description": "Optional related entities to merge into metadata.",
+					"items": map[string]any{
+						"type":        "string",
+						"description": "The related entity name.",
+					},
 				},
 			},
-			"required": []string{"name"},
+			"required":             []string{"name"},
+			"additionalProperties": false,
 		})),
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var args createEntitiesArgs
@@ -193,14 +219,29 @@ func (tm *ToolManager) registerCreateEntities(s *server.MCPServer) {
 func (tm *ToolManager) registerCreateRelations(s *server.MCPServer) {
 	s.AddTool(mcp.NewTool("create_relations",
 		mcp.WithDescription("Create graph relations between entities by updating related_entities in metadata."),
+		mcp.WithTitleAnnotation("Create relations"),
+		mcp.WithOpenWorldHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(true),
+		mcp.WithIdempotentHintAnnotation(false),
+		mcp.WithSchemaAdditionalProperties(false),
 		mcp.WithArray("relations", mcp.Required(), mcp.Items(map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"source_entity": map[string]any{"type": "string"},
-				"target_entity": map[string]any{"type": "string"},
-				"relation_type": map[string]any{"type": "string"},
+				"source_entity": map[string]any{
+					"type":        "string",
+					"description": "The source entity name.",
+				},
+				"target_entity": map[string]any{
+					"type":        "string",
+					"description": "The target entity name.",
+				},
+				"relation_type": map[string]any{
+					"type":        "string",
+					"description": "Optional label for the relation.",
+				},
 			},
-			"required": []string{"source_entity", "target_entity"},
+			"required":             []string{"source_entity", "target_entity"},
+			"additionalProperties": false,
 		})),
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var args createRelationsArgs
@@ -251,18 +292,37 @@ func (tm *ToolManager) registerCreateRelations(s *server.MCPServer) {
 func (tm *ToolManager) registerAddObservations(s *server.MCPServer) {
 	s.AddTool(mcp.NewTool("add_observations",
 		mcp.WithDescription("Add multiple observations to existing or new entities in a batch."),
+		mcp.WithTitleAnnotation("Add observations"),
+		mcp.WithOpenWorldHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(true),
+		mcp.WithIdempotentHintAnnotation(false),
+		mcp.WithSchemaAdditionalProperties(false),
 		mcp.WithArray("observations", mcp.Required(), mcp.Items(map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"entity_name":      map[string]any{"type": "string"},
-				"entity_type":      map[string]any{"type": "string"},
-				"observation_type": map[string]any{"type": "string"},
+				"entity_name": map[string]any{
+					"type":        "string",
+					"description": "The entity name to write to.",
+				},
+				"entity_type": map[string]any{
+					"type":        "string",
+					"description": "Optional entity type for creation or repair.",
+				},
+				"observation_type": map[string]any{
+					"type":        "string",
+					"description": "Observation type: fact, decision, task, config, or incident.",
+				},
 				"contents": map[string]any{
-					"type":  "array",
-					"items": map[string]any{"type": "string"},
+					"type":        "array",
+					"description": "The observation lines to append.",
+					"items": map[string]any{
+						"type":        "string",
+						"description": "One observation line.",
+					},
 				},
 			},
-			"required": []string{"entity_name", "contents"},
+			"required":             []string{"entity_name", "contents"},
+			"additionalProperties": false,
 		})),
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var args addObservationsArgs
@@ -297,6 +357,10 @@ func (tm *ToolManager) registerAddObservations(s *server.MCPServer) {
 func (tm *ToolManager) registerReadGraph(s *server.MCPServer) {
 	s.AddTool(mcp.NewTool("read_graph",
 		mcp.WithDescription("Read the full graph view of the memory store."),
+		mcp.WithTitleAnnotation("Read graph"),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithSchemaAdditionalProperties(false),
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		graph, err := storage.BuildGraphData(tm.store)
 		if err != nil {
@@ -310,16 +374,41 @@ func (tm *ToolManager) registerReadGraph(s *server.MCPServer) {
 	})
 }
 
+func (tm *ToolManager) registerRebuildEmbeddingsCache(s *server.MCPServer) {
+	s.AddTool(mcp.NewTool("rebuild_embeddings_cache",
+		mcp.WithDescription("Warm the local semantic embedding cache for global entities and project notes."),
+		mcp.WithTitleAnnotation("Rebuild embeddings cache"),
+		mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithOpenWorldHintAnnotation(false),
+		mcp.WithSchemaAdditionalProperties(false),
+	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		texts, err := tm.embeddingCorpusTexts()
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		count, err := tm.processor.WarmEmbeddingTexts(ctx, texts)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return mcp.NewToolResultText(fmt.Sprintf("Warmed embeddings for %d unique texts.", count)), nil
+	})
+}
+
 func (tm *ToolManager) registerSearchNodes(s *server.MCPServer) {
 	s.AddTool(mcp.NewTool("search_nodes",
 		mcp.WithDescription("Search the graph for matching entities, observations, and project notes."),
+		mcp.WithTitleAnnotation("Search nodes"),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithSchemaAdditionalProperties(false),
 		mcp.WithString("query", mcp.Required(), mcp.Description("Search query")),
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var args searchNodesArgs
 		if err := request.BindArguments(&args); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		result, err := tm.searchGraph(args.Query, true)
+		result, err := tm.searchGraph(ctx, args.Query, true)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
@@ -334,6 +423,10 @@ func (tm *ToolManager) registerSearchNodes(s *server.MCPServer) {
 func (tm *ToolManager) registerOpenNodes(s *server.MCPServer) {
 	s.AddTool(mcp.NewTool("open_nodes",
 		mcp.WithDescription("Open specific nodes by name and return their entities, notes, and local relations."),
+		mcp.WithTitleAnnotation("Open nodes"),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithSchemaAdditionalProperties(false),
 		mcp.WithArray("names", mcp.Required(), mcp.WithStringItems(), mcp.Description("Node names to open")),
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var args openNodesArgs
@@ -389,15 +482,25 @@ func (tm *ToolManager) amendMetadata(ctx context.Context, entityName, entityType
 	return tm.store.Save(ctx, relPath, data, fmt.Sprintf("Amend metadata: %s", entityName))
 }
 
-func (tm *ToolManager) searchGraph(query string, includeNeighborhood bool) (graphSearchResult, error) {
+func (tm *ToolManager) searchGraph(ctx context.Context, query string, includeNeighborhood bool) (graphSearchResult, error) {
 	graph, err := storage.BuildGraphData(tm.store)
 	if err != nil {
 		return graphSearchResult{}, err
 	}
 
-	q := strings.ToLower(strings.TrimSpace(query))
-	matchingGlobal := make([]models.GlobalEntity, 0)
-	matchingProjects := make([]projectNote, 0)
+	q := strings.TrimSpace(query)
+	type scoredGlobal struct {
+		entity models.GlobalEntity
+		score  float64
+		text   string
+	}
+	type scoredProject struct {
+		note  projectNote
+		score float64
+		text  string
+	}
+	globals := make([]scoredGlobal, 0)
+	projects := make([]scoredProject, 0)
 	nameSet := make(map[string]struct{})
 
 	globalFiles, err := tm.store.List("global")
@@ -413,10 +516,9 @@ func (tm *ToolManager) searchGraph(query string, includeNeighborhood bool) (grap
 		if err != nil {
 			continue
 		}
-		if qMatchesEntity(q, entity) {
-			matchingGlobal = append(matchingGlobal, *entity)
-			nameSet[name] = struct{}{}
-		}
+		text := storage.EntitySemanticText(entity)
+		score := float64(storage.TextSemanticScore(q, text))
+		globals = append(globals, scoredGlobal{entity: *entity, score: score, text: text})
 	}
 
 	projectFiles, err := tm.store.List("projects")
@@ -431,9 +533,73 @@ func (tm *ToolManager) searchGraph(query string, includeNeighborhood bool) (grap
 		if err != nil {
 			continue
 		}
-		if qMatchesProject(q, note) {
-			matchingProjects = append(matchingProjects, *note)
-			nameSet[note.ProjectID] = struct{}{}
+		text := projectSemanticText(note)
+		score := float64(storage.TextSemanticScore(q, text))
+		projects = append(projects, scoredProject{note: *note, score: score, text: text})
+	}
+
+	globalTexts := make([]string, 0, len(globals))
+	for _, item := range globals {
+		globalTexts = append(globalTexts, item.text)
+	}
+	projectTexts := make([]string, 0, len(projects))
+	for _, item := range projects {
+		projectTexts = append(projectTexts, item.text)
+	}
+
+	if q != "" {
+		if scores, err := tm.processor.SemanticSimilarityScores(ctx, q, globalTexts); err == nil && len(scores) == len(globals) {
+			for i := range globals {
+				globals[i].score = globals[i].score*0.7 + scores[i]*4
+			}
+		}
+	}
+	if q != "" {
+		if scores, err := tm.processor.SemanticSimilarityScores(ctx, q, projectTexts); err == nil && len(scores) == len(projects) {
+			for i := range projects {
+				projects[i].score = projects[i].score*0.7 + scores[i]*4
+			}
+		}
+	}
+
+	sort.SliceStable(globals, func(i, j int) bool {
+		if globals[i].score == globals[j].score {
+			return globals[i].entity.Name < globals[j].entity.Name
+		}
+		return globals[i].score > globals[j].score
+	})
+	sort.SliceStable(projects, func(i, j int) bool {
+		if projects[i].score == projects[j].score {
+			return projects[i].note.ProjectID < projects[j].note.ProjectID
+		}
+		return projects[i].score > projects[j].score
+	})
+
+	matchingGlobal := make([]models.GlobalEntity, 0, len(globals))
+	matchingProjects := make([]projectNote, 0, len(projects))
+	for _, item := range globals {
+		if item.score <= 0 {
+			continue
+		}
+		matchingGlobal = append(matchingGlobal, item.entity)
+		nameSet[item.entity.Name] = struct{}{}
+	}
+	for _, item := range projects {
+		if item.score <= 0 {
+			continue
+		}
+		matchingProjects = append(matchingProjects, item.note)
+		nameSet[item.note.ProjectID] = struct{}{}
+	}
+
+	if len(nameSet) == 0 && q != "" {
+		for _, item := range globals {
+			nameSet[item.entity.Name] = struct{}{}
+			break
+		}
+		for _, item := range projects {
+			nameSet[item.note.ProjectID] = struct{}{}
+			break
 		}
 	}
 
@@ -524,38 +690,14 @@ func qMatchesEntity(query string, entity *models.GlobalEntity) bool {
 	if query == "" {
 		return true
 	}
-	if strings.Contains(strings.ToLower(entity.Name), query) || strings.Contains(strings.ToLower(entity.Metadata.EntityType), query) {
-		return true
-	}
-	for _, k := range entity.Metadata.Keywords {
-		if strings.Contains(strings.ToLower(k), query) || strings.Contains(query, strings.ToLower(k)) {
-			return true
-		}
-	}
-	for _, r := range entity.Metadata.RelatedEntities {
-		if strings.Contains(strings.ToLower(r), query) {
-			return true
-		}
-	}
-	for _, fact := range entity.Facts {
-		if strings.Contains(strings.ToLower(fact.Observation), query) {
-			return true
-		}
-	}
-	return false
+	return storage.TextSemanticScore(query, storage.EntitySemanticText(entity)) >= 4
 }
 
 func qMatchesProject(query string, note *projectNote) bool {
 	if query == "" {
 		return true
 	}
-	if strings.Contains(strings.ToLower(note.ProjectID), query) || strings.Contains(strings.ToLower(note.Status), query) || strings.Contains(strings.ToLower(note.Author), query) {
-		return true
-	}
-	if strings.Contains(strings.ToLower(note.Body), query) {
-		return true
-	}
-	return false
+	return storage.TextSemanticScore(query, projectSemanticText(note)) >= 3
 }
 
 func (tm *ToolManager) loadProjectNote(projectID string) (*projectNote, error) {
@@ -585,4 +727,54 @@ func (tm *ToolManager) loadProjectNote(projectID string) (*projectNote, error) {
 		Confidence: fm.Confidence,
 		Body:       strings.TrimSpace(parts[2]),
 	}, nil
+}
+
+func (tm *ToolManager) embeddingCorpusTexts() ([]string, error) {
+	texts := make([]string, 0)
+
+	globalFiles, err := tm.store.List("global")
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range globalFiles {
+		if !strings.HasSuffix(file, ".jsonl") {
+			continue
+		}
+		name := strings.TrimSuffix(file, ".jsonl")
+		entity, err := tm.store.LoadEntity(name)
+		if err != nil {
+			continue
+		}
+		texts = append(texts, storage.EntitySemanticText(entity))
+	}
+
+	projectFiles, err := tm.store.List("projects")
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range projectFiles {
+		if !strings.HasSuffix(file, ".md") {
+			continue
+		}
+		note, err := tm.loadProjectNote(strings.TrimSuffix(file, ".md"))
+		if err != nil {
+			continue
+		}
+		texts = append(texts, projectSemanticText(note))
+	}
+
+	return texts, nil
+}
+
+func projectSemanticText(note *projectNote) string {
+	if note == nil {
+		return ""
+	}
+	return strings.Join([]string{
+		note.ProjectID,
+		note.Author,
+		note.Status,
+		note.Confidence,
+		note.Body,
+	}, " ")
 }

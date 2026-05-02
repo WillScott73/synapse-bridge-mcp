@@ -38,6 +38,7 @@ func Register(s *server.MCPServer, cfg *config.Config, store storage.Store) {
 	tm.registerReadGraph(s)
 	tm.registerSearchNodes(s)
 	tm.registerOpenNodes(s)
+	tm.registerRebuildEmbeddingsCache(s)
 	tm.registerRecallKnowledge(s)
 	tm.registerMapRelationship(s)
 	tm.registerMigrateGraph(s)
@@ -68,10 +69,15 @@ func (tm *ToolManager) splitFrontmatter(content string) (string, string) {
 func (tm *ToolManager) registerRememberProjectUpdate(s *server.MCPServer) {
 	s.AddTool(mcp.NewTool("remember_project_update",
 		mcp.WithDescription("Appends a dated entry to a project's Markdown file in /projects."),
+		mcp.WithTitleAnnotation("Remember project update"),
+		mcp.WithOpenWorldHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(true),
+		mcp.WithIdempotentHintAnnotation(false),
+		mcp.WithSchemaAdditionalProperties(false),
 		mcp.WithString("project_id", mcp.Required(), mcp.Description("The ID of the project")),
 		mcp.WithString("content", mcp.Required(), mcp.Description("The content to append")),
-		mcp.WithString("status", mcp.Description("Current project status")),
-		mcp.WithString("confidence", mcp.Description("Confidence level")),
+		mcp.WithString("status", mcp.Description("Current project status; defaults to active.")),
+		mcp.WithString("confidence", mcp.Description("Confidence level; defaults to high.")),
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		args := request.GetArguments()
 		projectID, _ := args["project_id"].(string)
@@ -125,10 +131,15 @@ func (tm *ToolManager) registerRememberProjectUpdate(s *server.MCPServer) {
 func (tm *ToolManager) registerStoreGlobalFact(s *server.MCPServer) {
 	s.AddTool(mcp.NewTool("store_global_fact",
 		mcp.WithDescription("Appends an observation to a JSONL entity in /global using the semantic processor."),
+		mcp.WithTitleAnnotation("Store global fact"),
+		mcp.WithOpenWorldHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(true),
+		mcp.WithIdempotentHintAnnotation(false),
+		mcp.WithSchemaAdditionalProperties(false),
 		mcp.WithString("entity", mcp.Required(), mcp.Description("The entity name")),
 		mcp.WithString("observation", mcp.Required(), mcp.Description("The new observation")),
-		mcp.WithString("entity_type", mcp.Description("Type of entity (e.g. Platform, Tool)")),
-		mcp.WithString("observation_type", mcp.Description("Type of observation: fact, decision, task, config, incident")),
+		mcp.WithString("entity_type", mcp.Description("Type of entity (for example Platform or Tool).")),
+		mcp.WithString("observation_type", mcp.Description("Observation type: fact, decision, task, config, or incident.")),
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		args := request.GetArguments()
 		entityName, _ := args["entity"].(string)
@@ -158,13 +169,18 @@ func (tm *ToolManager) registerStoreGlobalFact(s *server.MCPServer) {
 func (tm *ToolManager) registerSupersedeGlobalFact(s *server.MCPServer) {
 	s.AddTool(mcp.NewTool("supersede_global_fact",
 		mcp.WithDescription("Appends a correction record that supersedes an earlier global memory without deleting history."),
+		mcp.WithTitleAnnotation("Supersede global fact"),
+		mcp.WithOpenWorldHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(true),
+		mcp.WithIdempotentHintAnnotation(false),
+		mcp.WithSchemaAdditionalProperties(false),
 		mcp.WithString("entity", mcp.Required(), mcp.Description("The entity name")),
 		mcp.WithString("correction", mcp.Required(), mcp.Description("The corrected statement or explanation")),
-		mcp.WithString("target_fact_id", mcp.Description("The ID of the fact to supersede")),
-		mcp.WithString("target_observation", mcp.Description("The original observation text to supersede when an ID is unavailable")),
-		mcp.WithString("replacement", mcp.Description("Optional replacement text to preserve the new truth explicitly")),
-		mcp.WithString("entity_type", mcp.Description("Type of entity (e.g. Platform, Tool)")),
-		mcp.WithString("observation_type", mcp.Description("Type of observation for the correction: fact, decision, task, config, incident")),
+		mcp.WithString("target_fact_id", mcp.Description("ID of the fact to supersede, when available.")),
+		mcp.WithString("target_observation", mcp.Description("Original observation text to supersede when an ID is unavailable.")),
+		mcp.WithString("replacement", mcp.Description("Optional replacement text to preserve the new truth explicitly.")),
+		mcp.WithString("entity_type", mcp.Description("Type of entity (for example Platform or Tool).")),
+		mcp.WithString("observation_type", mcp.Description("Observation type for the correction: fact, decision, task, config, or incident.")),
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		args := request.GetArguments()
 		entityName, _ := args["entity"].(string)
@@ -206,6 +222,10 @@ func (tm *ToolManager) registerSupersedeGlobalFact(s *server.MCPServer) {
 func (tm *ToolManager) registerRecallKnowledge(s *server.MCPServer) {
 	s.AddTool(mcp.NewTool("recall_knowledge",
 		mcp.WithDescription("Search for knowledge across /global and /projects."),
+		mcp.WithTitleAnnotation("Recall knowledge"),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithSchemaAdditionalProperties(false),
 		mcp.WithString("query", mcp.Required(), mcp.Description("The search query")),
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		args := request.GetArguments()
@@ -223,6 +243,11 @@ func (tm *ToolManager) registerRecallKnowledge(s *server.MCPServer) {
 func (tm *ToolManager) registerMapRelationship(s *server.MCPServer) {
 	s.AddTool(mcp.NewTool("map_relationship",
 		mcp.WithDescription("Links two global entities in the metadata line."),
+		mcp.WithTitleAnnotation("Map relationship"),
+		mcp.WithOpenWorldHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(true),
+		mcp.WithIdempotentHintAnnotation(false),
+		mcp.WithSchemaAdditionalProperties(false),
 		mcp.WithString("source_entity", mcp.Required(), mcp.Description("The source entity")),
 		mcp.WithString("target_entity", mcp.Required(), mcp.Description("The target entity")),
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -255,6 +280,11 @@ func (tm *ToolManager) registerMapRelationship(s *server.MCPServer) {
 func (tm *ToolManager) registerMigrateGraph(s *server.MCPServer) {
 	s.AddTool(mcp.NewTool("synapse_migrate_graph",
 		mcp.WithDescription("Retroactive migration to new strict JSON-L contract and schema."),
+		mcp.WithTitleAnnotation("Migrate graph"),
+		mcp.WithOpenWorldHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(true),
+		mcp.WithIdempotentHintAnnotation(false),
+		mcp.WithSchemaAdditionalProperties(false),
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		entities, err := tm.store.List("global")
 		if err != nil {

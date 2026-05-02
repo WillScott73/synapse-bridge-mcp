@@ -49,6 +49,8 @@ func BuildGraphData(store Store) (GraphData, error) {
 	}
 
 	entityKeywords := make(map[string][]string)
+	entitySemanticTokens := make(map[string]map[string]struct{})
+	entitySemanticPhrases := make(map[string]map[string]struct{})
 	linkIndex := make(map[string]int)
 	addLink := func(source, target, kind string, value int) {
 		key := source + "|" + target + "|" + kind
@@ -68,6 +70,21 @@ func BuildGraphData(store Store) (GraphData, error) {
 
 		res.Nodes = append(res.Nodes, GraphNode{ID: name, Group: "global", Type: entity.Metadata.EntityType, X: spread(i), Y: spread(i + 1)})
 		entityKeywords[name] = append([]string(nil), entity.Metadata.Keywords...)
+		entitySemanticTokens[name] = entitySemanticSet(entity)
+		phraseSeed := strings.Join([]string{
+			entity.Name,
+			entity.Metadata.EntityType,
+			strings.Join(entity.Metadata.Keywords, " "),
+			strings.Join(entity.Metadata.RelatedEntities, " "),
+			strings.Join(func() []string {
+				out := make([]string, 0, len(entity.Facts))
+				for _, fact := range entity.Facts {
+					out = append(out, fact.Observation)
+				}
+				return out
+			}(), " "),
+		}, " ")
+		entitySemanticPhrases[name] = semanticPhraseSet(phraseSeed)
 
 		for _, rel := range entity.Metadata.RelatedEntities {
 			addLink(name, rel, "declared", 3)
@@ -88,7 +105,37 @@ func BuildGraphData(store Store) (GraphData, error) {
 		sort.Strings(entities)
 		for i := 0; i < len(entities); i++ {
 			for j := i + 1; j < len(entities); j++ {
-				addLink(entities[i], entities[j], "shared_keyword", 1)
+				addLink(entities[i], entities[j], "shared_keyword", 2)
+			}
+		}
+	}
+
+	phraseToEntities := make(map[string][]string)
+	for entityName, phrases := range entitySemanticPhrases {
+		for phrase := range phrases {
+			phraseToEntities[phrase] = append(phraseToEntities[phrase], entityName)
+		}
+	}
+	for _, entities := range phraseToEntities {
+		if len(entities) < 2 {
+			continue
+		}
+		sort.Strings(entities)
+		for i := 0; i < len(entities); i++ {
+			for j := i + 1; j < len(entities); j++ {
+				addLink(entities[i], entities[j], "shared_phrase", 3)
+			}
+		}
+	}
+
+	for entityName, tokens := range entitySemanticTokens {
+		for otherName, otherTokens := range entitySemanticTokens {
+			if otherName <= entityName {
+				continue
+			}
+			score := overlapCount(tokens, otherTokens)
+			if score >= 3 {
+				addLink(entityName, otherName, "semantic_overlap", score)
 			}
 		}
 	}
@@ -118,16 +165,20 @@ func BuildGraphData(store Store) (GraphData, error) {
 
 		res.Nodes = append(res.Nodes, GraphNode{ID: pm.ProjectID, Group: "project", Type: pm.Status, X: spread(i), Y: spread(i + 1)})
 
-		content := strings.ToLower(parts[2])
+		content := parts[2]
+		contentTokens := semanticTokenSet(content)
+		contentPhrases := semanticPhraseSet(content)
 		for entityName, keywords := range entityKeywords {
 			match := 0
 			for _, k := range keywords {
-				if strings.Contains(content, strings.ToLower(k)) {
+				if strings.Contains(strings.ToLower(content), strings.ToLower(k)) {
 					match++
 				}
 			}
+			match += overlapCount(contentTokens, entitySemanticTokens[entityName])
+			match += overlapCount(contentPhrases, entitySemanticPhrases[entityName]) * 2
 			if match > 0 {
-				addLink(pm.ProjectID, entityName, "project_keyword", match)
+				addLink(pm.ProjectID, entityName, "project_semantic", match)
 			}
 		}
 		i++

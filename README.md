@@ -13,6 +13,7 @@ Synapse Bridge is a Git-backed MCP memory store for team-shared knowledge. It st
 - Supports batch graph operations inspired by the Anthropic memory reference server.
 - Supports Markdown project notes for human-readable team context.
 - Derives semantic links from keyword overlap so the graph stays live.
+- Optionally upgrades semantic search and link suggestion with OpenAI embeddings when `OPENAI_API_KEY` is configured.
 - Streams filesystem changes to the UI through SSE.
 
 ## Memory Model
@@ -37,6 +38,8 @@ The important rule is simple:
 - corrections are appended
 - metadata may be repaired
 
+If `OPENAI_API_KEY` is set, Synapse Bridge uses `text-embedding-3-small` by default for semantic ranking. It keeps a local cache under your user cache directory so repeated searches do not re-embed the same text. If no key is present, the server falls back to the heuristic semantic scorer.
+
 Borrowed inspiration, adapted to Synapse Bridge:
 
 - Anthropic memory: keep the graph model, but preserve Git history and use explicit supersedes instead of delete-first memory.
@@ -56,6 +59,7 @@ This gives you an auditable team memory store that behaves well with Git.
 - `read_graph`: dump the full graph snapshot
 - `search_nodes`: search graph nodes, observations, and notes
 - `open_nodes`: open specific nodes and their relationships
+- `rebuild_embeddings_cache`: warm the local semantic embedding cache for the current corpus
 - `map_relationship`: add a relationship between two entities in metadata
 - `recall_knowledge`: search across `/global` and `/projects`
 - `remember_project_update`: append a dated note to a project Markdown file
@@ -99,6 +103,11 @@ The `id` and `supersedes` fields are used for correction tracking. Older files w
 - `SYNAPSE_API_PORT`: HTTP dashboard/API port, default `9091`
 - `SYNAPSE_AUTHOR`: explicit author override for writes
 - `MCP_CLIENT_SOURCE`: source label written into observation records
+- `OPENAI_API_KEY`: enables vector embeddings for search and link suggestions
+- `OPENAI_BASE_URL`: optional OpenAI-compatible embeddings endpoint
+- `OPENAI_EMBEDDING_MODEL`: defaults to `text-embedding-3-small`
+- `OPENAI_EMBEDDING_DIMS`: optional reduced embedding dimension for supported models
+- `rebuild_embeddings_cache` is repeatable and only warms the local cache; it does not mutate the Git-backed memory store.
 
 ## Development
 

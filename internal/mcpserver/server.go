@@ -79,6 +79,7 @@ func Serve() {
 	s := server.NewMCPServer(
 		"synapse-bridge-mcp",
 		"1.0.0",
+		server.WithInstructions(serverInstructions(cfg)),
 		server.WithLogging(),
 	)
 
@@ -88,6 +89,29 @@ func Serve() {
 	if err := server.ServeStdio(s); err != nil {
 		log.Fatalf("server failed: %v", err)
 	}
+}
+
+func serverInstructions(cfg *config.Config) string {
+	profile := cfg.Profile
+	if strings.TrimSpace(profile) == "" {
+		profile = "home-office-client"
+	}
+
+	return strings.Join([]string{
+		"Synapse Bridge is a Git-backed shared memory MCP server for team-wide knowledge capture.",
+		"Global memories are stored as JSONL entities: line 0 is metadata, later lines are observations.",
+		"Project notes are Markdown files under /projects and are append-oriented journal entries.",
+		"Use store_global_fact or add_observations to append new observations.",
+		"Use supersede_global_fact when a memory is wrong; preserve history and append a correction record.",
+		"Use amend_metadata only to repair line 0 metadata such as keywords and related_entities.",
+		"Use map_relationship or create_relations to add explicit links between entities.",
+		"Use create_entities or add_observations for batch ingestion when multiple records arrive together.",
+		"Use search_nodes for read-only discovery and open_nodes to inspect specific nodes in detail.",
+		"Use rebuild_embeddings_cache when you want to prewarm the local semantic cache after a restart or model change.",
+		"Default identity values are author=willscott73 and profile=" + profile + ".",
+		"Default source is gemini-3-flash unless the client overrides it.",
+		"Never silently delete or rewrite history unless the operator explicitly requests migration or repair.",
+	}, "\n")
 }
 
 func startWatcher(root string, hub *api.EventHub) {
