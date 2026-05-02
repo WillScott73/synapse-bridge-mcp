@@ -1,4 +1,4 @@
-package gitstore
+package storage
 
 import (
 	"context"
@@ -6,8 +6,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/WillScott73/synapse-bridge-mcp/internal/models"
 )
 
 type GitStore struct {
@@ -17,6 +20,9 @@ type GitStore struct {
 	SSHKeyPath     string
 	KnownHostsPath string
 }
+
+// Ensure GitStore implements the Store interface
+var _ Store = (*GitStore)(nil)
 
 func NewGitStore(repoURL, localPath, sshKeyPath, knownHostsPath string) *GitStore {
 	return &GitStore{
@@ -33,7 +39,11 @@ func (s *GitStore) gitCmd(ctx context.Context, args ...string) *exec.Cmd {
 	cmd.Env = os.Environ()
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0")
 	if s.SSHKeyPath != "" && (strings.HasPrefix(s.RepoURL, "ssh://") || strings.HasPrefix(s.RepoURL, "git@")) {
-		sshCmd := fmt.Sprintf("ssh -i %s -o UserKnownHostsFile=%s -o BatchMode=yes", s.SSHKeyPath, s.KnownHostsPath)
+		sshCmd := fmt.Sprintf(
+			"ssh -i %s -o UserKnownHostsFile=%s -o BatchMode=yes -o StrictHostKeyChecking=yes",
+			strconv.Quote(s.SSHKeyPath),
+			strconv.Quote(s.KnownHostsPath),
+		)
 		cmd.Env = append(cmd.Env, fmt.Sprintf("GIT_SSH_COMMAND=%s", sshCmd))
 	}
 	return cmd
@@ -53,13 +63,59 @@ func (s *GitStore) Bootstrap(ctx context.Context) error {
 		cmd.Env = os.Environ()
 		cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0")
 		if s.SSHKeyPath != "" && (strings.HasPrefix(s.RepoURL, "ssh://") || strings.HasPrefix(s.RepoURL, "git@")) {
-			sshCmd := fmt.Sprintf("ssh -i %s -o UserKnownHostsFile=%s -o BatchMode=yes", s.SSHKeyPath, s.KnownHostsPath)
+			sshCmd := fmt.Sprintf(
+				"ssh -i %s -o UserKnownHostsFile=%s -o BatchMode=yes -o StrictHostKeyChecking=yes",
+				strconv.Quote(s.SSHKeyPath),
+				strconv.Quote(s.KnownHostsPath),
+			)
 			cmd.Env = append(cmd.Env, fmt.Sprintf("GIT_SSH_COMMAND=%s", sshCmd))
 		}
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("git clone failed: %v, output: %s", err, string(out))
 		}
 	}
+	return nil
+}
+
+func (s *GitStore) Append(ctx context.Context, relPath string, content []byte, message string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if out, err := s.gitCmd(ctx, "pull", "--rebase", "--autostash").CombinedOutput(); err != nil {
+		return fmt.Errorf("git pull failed: %v, output: %s", err, string(out))
+	}
+
+	fullPath := filepath.Join(s.LocalPath, relPath)
+	if err := os.MkdirAll(filepath.Dir(fullPath), 0755); err != nil {
+		return err
+	}
+
+	f, err := os.OpenFile(fullPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(content); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+
+	if out, err := s.gitCmd(ctx, "add", relPath).CombinedOutput(); err != nil {
+		return fmt.Errorf("git add failed: %v, output: %s", err, string(out))
+	}
+
+	if out, err := s.gitCmd(ctx, "commit", "-m", message).CombinedOutput(); err != nil {
+		if !strings.Contains(string(out), "nothing to commit") {
+			return fmt.Errorf("git commit failed: %v, output: %s", err, string(out))
+		}
+	} else {
+		if out, err := s.gitCmd(ctx, "push").CombinedOutput(); err != nil {
+			return fmt.Errorf("git push failed: %v, output: %s", err, string(out))
+		}
+	}
+
 	return nil
 }
 
@@ -138,4 +194,8 @@ func (s *GitStore) Search(ctx context.Context, query string) (string, error) {
 		return "", err
 	}
 	return string(out), nil
+}
+
+func (s *GitStore) LoadEntity(name string) (*models.GlobalEntity, error) {
+	return LoadEntityCommon(s, name)
 }
